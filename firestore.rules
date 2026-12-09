@@ -267,7 +267,10 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'preferences', 'updatedAt'])
         );
-      allow delete: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && existing().uid == request.auth.uid;
     }
 
     match /items/{itemId} {

@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -691,5 +692,52 @@ export async function deleteNotificationRecord(notificationId: string): Promise<
     await deleteDoc(doc(db, 'notifications', notificationId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Permanently deletes all Firestore documents owned by a user across every collection
+ * (items, shoppingListItems, shoppingLists, notifications) and their users/{uid} profile.
+ */
+export async function deleteAllUserData(uid: string): Promise<void> {
+  const userCollections = [
+    'notifications',
+    'shoppingListItems',
+    'shoppingLists',
+    'items',
+  ] as const;
+
+  for (const colName of userCollections) {
+    // Delete in bounded batches of 200 until collection has no remaining docs for this user
+    while (true) {
+      let snapshot;
+      try {
+        snapshot = await getDocs(
+          query(collection(db, colName), where('userId', '==', uid), limit(200)),
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, colName);
+      }
+
+      if (snapshot.empty) break;
+
+      const batch = writeBatch(db);
+      for (const d of snapshot.docs) {
+        batch.delete(d.ref);
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, colName);
+      }
+
+      if (snapshot.size < 200) break;
+    }
+  }
+
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
   }
 }

@@ -19,6 +19,10 @@ import { ShoppingListPage } from './pages/ShoppingListPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { useReminderSync } from './hooks/useReminderSync';
 import {
+  markAutoShopKeySynced,
+  useAutoShoppingSync,
+} from './hooks/useAutoShoppingSync';
+import {
   addShoppingListItem,
   clearPurchasedShoppingItems,
   createInventoryItem,
@@ -68,7 +72,9 @@ const ExpiryMateWorkspace: React.FC = () => {
     profileLoading,
     profileError,
     needsEmailVerification,
+    hasPasswordProvider,
     logout,
+    deleteAccount,
     saveProfileName,
     savePreferences,
   } = useAuth();
@@ -85,6 +91,7 @@ const ExpiryMateWorkspace: React.FC = () => {
   const [listsLoaded, setListsLoaded] = useState(false);
   const [activeListId, setActiveListId] = useState<string | null>(null);
   const [shoppingItems, setShoppingItems] = useState<ShoppingListItem[]>([]);
+  const [shoppingItemsLoaded, setShoppingItemsLoaded] = useState(false);
 
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [notificationsLoaded, setNotificationsLoaded] = useState(false);
@@ -104,6 +111,7 @@ const ExpiryMateWorkspace: React.FC = () => {
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const defaultListCreatedRef = useRef<string | null>(null);
+  const pendingDefaultListPromiseRef = useRef<Promise<string> | null>(null);
 
   const showToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -140,10 +148,12 @@ const ExpiryMateWorkspace: React.FC = () => {
       setListsLoaded(false);
       setActiveListId(null);
       setShoppingItems([]);
+      setShoppingItemsLoaded(false);
       setNotifications([]);
       setNotificationsLoaded(false);
       setDataError(null);
       setQuotaError(false);
+      pendingDefaultListPromiseRef.current = null;
       return;
     }
 
@@ -171,7 +181,10 @@ const ExpiryMateWorkspace: React.FC = () => {
 
     const unsubListItems = subscribeShoppingListItems(
       verifiedUid,
-      (loaded) => setShoppingItems(loaded),
+      (loaded) => {
+        setShoppingItems(loaded);
+        setShoppingItemsLoaded(true);
+      },
       handleSyncError,
     );
 
@@ -259,11 +272,44 @@ const ExpiryMateWorkspace: React.FC = () => {
     if (shoppingLists.length > 0) {
       return shoppingLists[0].id;
     }
+    if (pendingDefaultListPromiseRef.current) {
+      return pendingDefaultListPromiseRef.current;
+    }
     defaultListCreatedRef.current = verifiedUid;
-    const newId = await createShoppingList(verifiedUid, 'Main Groceries');
-    setActiveListId(newId);
-    return newId;
+    const creationPromise = createShoppingList(verifiedUid, 'Main Groceries')
+      .then((newId) => {
+        setActiveListId(newId);
+        return newId;
+      })
+      .finally(() => {
+        pendingDefaultListPromiseRef.current = null;
+      });
+    pendingDefaultListPromiseRef.current = creationPromise;
+    return creationPromise;
   }, [verifiedUid, activeListId, shoppingLists]);
+
+  // Automatically add expired or already-consumed items to the shopping list (once per item)
+  const handleAutoRestockToast = useCallback(
+    (count: number, firstItemName: string) => {
+      if (count === 1) {
+        showToast('info', `Added "${firstItemName}" to your shopping list for restocking.`);
+      } else {
+        showToast('info', `Added ${count} expired or consumed items to your shopping list.`);
+      }
+    },
+    [showToast],
+  );
+
+  useAutoShoppingSync({
+    uid: verifiedUid,
+    itemsLoaded,
+    listsLoaded,
+    shoppingItemsLoaded,
+    items,
+    shoppingItems,
+    ensureTargetShoppingListId,
+    onAutoAdded: handleAutoRestockToast,
+  });
 
   // Item Handlers
   const handleOpenAddItem = useCallback((defaultCat?: ItemCategory) => {
@@ -294,10 +340,34 @@ const ExpiryMateWorkspace: React.FC = () => {
 
   const handleMarkConsumed = useCallback(
     async (item: InventoryItem) => {
+      if (!verifiedUid) return;
+      // Record sync key before status update so the background auto-sync hook doesn't double-add
+      markAutoShopKeySynced(verifiedUid, `con_${item.id}`);
       await updateInventoryItemStatus(item.id, 'consumed');
-      showToast('success', `Marked "${item.name}" as consumed.`);
+
+      const alreadyOnList = shoppingItems.some(
+        (s) => !s.isPurchased && s.name.trim().toLowerCase() === item.name.trim().toLowerCase(),
+      );
+
+      if (alreadyOnList) {
+        showToast('success', `Marked "${item.name}" as consumed (already on your shopping list).`);
+        return;
+      }
+
+      try {
+        const listId = await ensureTargetShoppingListId();
+        await addShoppingListItem(verifiedUid, listId, {
+          name: item.name,
+          category: item.category,
+          quantity: item.quantity,
+          unit: item.unit,
+        });
+        showToast('success', `Marked "${item.name}" as consumed and added it to your shopping list.`);
+      } catch {
+        showToast('success', `Marked "${item.name}" as consumed.`);
+      }
     },
-    [showToast],
+    [verifiedUid, shoppingItems, ensureTargetShoppingListId, showToast],
   );
 
   const handleMarkDiscarded = useCallback(
@@ -594,10 +664,12 @@ const ExpiryMateWorkspace: React.FC = () => {
         {route === 'settings' && (
           <SettingsPage
             profile={profile}
+            hasPasswordProvider={hasPasswordProvider}
             onSaveProfileName={saveProfileName}
             onSavePreferences={savePreferences}
             onNavigate={(nextRoute) => setRoute(nextRoute)}
             onLogout={logout}
+            onDeleteAccount={deleteAccount}
             onShowToast={showToast}
           />
         )}

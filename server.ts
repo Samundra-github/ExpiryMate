@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -273,18 +274,20 @@ async function startServer() {
     }
   });
 
-  // Frontend serving (Vite dev middleware or production static dist)
-  const isProduction = process.env.NODE_ENV === 'production';
+  // Frontend serving (Vite dev middleware in dev, pre-built static dist in production)
   const distDir = path.resolve(__dirname, 'dist');
+  const hasDistBuild = fs.existsSync(path.join(distDir, 'index.html'));
+  const useViteDev =
+    process.env.NODE_ENV !== 'production' && (process.env.VITE_DEV === 'true' || !hasDistBuild);
 
-  if (!isProduction) {
+  if (useViteDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
+  } else if (hasDistBuild) {
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));

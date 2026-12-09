@@ -1,7 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -12,6 +16,7 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
 import {
+  deleteAllUserData,
   ensureUserProfile,
   updateUserPreferences,
   updateUserProfileName,
@@ -25,6 +30,7 @@ interface AuthContextValue {
   profileLoading: boolean;
   profileError: string | null;
   needsEmailVerification: boolean;
+  hasPasswordProvider: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
@@ -32,6 +38,7 @@ interface AuthContextValue {
   resendVerificationEmail: () => Promise<void>;
   refreshUserSession: () => Promise<boolean>;
   logout: () => Promise<void>;
+  deleteAccount: (password?: string) => Promise<void>;
   saveProfileName: (name: string) => Promise<void>;
   savePreferences: (prefs: UserPreferences) => Promise<void>;
 }
@@ -61,6 +68,8 @@ export function mapAuthErrorMessage(error: unknown): string {
       return 'Too many attempts. Please wait a moment before trying again.';
     case 'auth/network-request-failed':
       return 'Network error while connecting to Firebase Authentication.';
+    case 'auth/requires-recent-login':
+      return 'For security, please sign in again before deleting your account.';
     default:
       return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
   }
@@ -107,6 +116,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [loadProfileForUser]);
 
   const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
+  const hasPasswordProvider = Boolean(
+    firebaseUser?.providerData?.some((p) => p.providerId === 'password'),
+  );
 
   const signInWithGoogle = useCallback(async () => {
     await signInWithPopup(auth, googleProvider);
@@ -156,6 +168,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile(null);
   }, []);
 
+  const deleteAccount = useCallback(async (password?: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('No active user session found.');
+    }
+
+    const providers = currentUser.providerData.map((p) => p.providerId);
+    const usesPassword = providers.includes('password');
+    const usesGoogle = providers.includes('google.com');
+
+    // Step 1: Re-authenticate FIRST so deleteUser cannot fail with auth/requires-recent-login after data cleanup
+    if (usesPassword) {
+      if (!password || !currentUser.email) {
+        throw new Error('Please enter your current password to confirm account deletion.');
+      }
+      const credential = EmailAuthProvider.credential(currentUser.email, password);
+      await reauthenticateWithCredential(currentUser, credential);
+    } else if (usesGoogle) {
+      await reauthenticateWithPopup(currentUser, googleProvider);
+    }
+
+    // Step 2: Purge all user-owned Firestore documents and profile
+    await deleteAllUserData(currentUser.uid);
+
+    // Step 3: Delete Firebase Authentication account
+    await deleteUser(currentUser);
+    setProfile(null);
+    setFirebaseUser(null);
+  }, []);
+
   const saveProfileName = useCallback(
     async (name: string) => {
       const currentUser = auth.currentUser;
@@ -190,6 +232,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profileLoading,
         profileError,
         needsEmailVerification,
+        hasPasswordProvider,
         signInWithGoogle,
         signInWithEmail,
         registerWithEmail,
@@ -197,6 +240,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resendVerificationEmail,
         refreshUserSession,
         logout,
+        deleteAccount,
         saveProfileName,
         savePreferences,
       }}

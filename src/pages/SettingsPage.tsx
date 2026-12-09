@@ -11,29 +11,43 @@ import {
   ShoppingCart,
   ArrowRight,
   Info,
+  Trash2,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
+import { mapAuthErrorMessage } from '../contexts/AuthContext';
 import { AppRoute, UserPreferences, UserProfile, VALIDATION_LIMITS } from '../types';
 
 interface SettingsPageProps {
   profile: UserProfile | null;
+  hasPasswordProvider: boolean;
   onSaveProfileName: (name: string) => Promise<void>;
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
   onNavigate: (route: AppRoute) => void;
   onLogout: () => Promise<void>;
+  onDeleteAccount: (password?: string) => Promise<void>;
   onShowToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   profile,
+  hasPasswordProvider,
   onSaveProfileName,
   onSavePreferences,
   onNavigate,
   onLogout,
+  onDeleteAccount,
   onShowToast,
 }) => {
   const [nameDraft, setNameDraft] = useState(profile?.name ?? '');
   const [savingName, setSavingName] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const browserSupported = typeof window !== 'undefined' && 'Notification' in window;
   const [browserPermission, setBrowserPermission] = useState<NotificationPermission | 'unsupported'>(
@@ -43,6 +57,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   useEffect(() => {
     setNameDraft(profile?.name ?? '');
   }, [profile?.name]);
+
+  useEffect(() => {
+    if (!deleteModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingAccount) {
+        setDeleteModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteModalOpen, deletingAccount]);
 
   if (!profile) return null;
 
@@ -416,6 +441,175 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </button>
         </div>
       </section>
+
+      {/* Danger Zone — Permanent Account Deletion */}
+      <section className="bg-white border border-[#FECACA] rounded-2xl p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-[#991B1B]">Delete Account</h3>
+            <p className="text-xs text-[#4B5650] mt-1 leading-relaxed max-w-lg">
+              Permanently delete your ExpiryMate account along with all tracked items, shopping
+              lists, reminders, and saved preferences. This action cannot be undone.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDeletePassword('');
+              setDeleteConfirmText('');
+              setDeleteError(null);
+              setDeleteModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm font-medium text-[#DC2626] hover:bg-[#FEE2E2] transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-4 h-4" />
+            Delete Account
+          </button>
+        </div>
+      </section>
+
+      {/* Delete Account Confirmation Modal */}
+      {deleteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#181D1A]/45 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+          onClick={() => !deletingAccount && setDeleteModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-[#E3E8E5] rounded-2xl p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <h2 id="delete-account-title" className="text-base font-semibold text-[#181D1A]">
+                  Permanently delete account?
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setDeleteModalOpen(false)}
+                aria-label="Close delete account dialog"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#6E7B73] hover:text-[#181D1A] hover:bg-[#F2F5F3] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#4B5650] leading-relaxed mb-4">
+              This will permanently erase all of your pantry items, shopping lists, reminders, and
+              account credentials for{' '}
+              <span className="font-medium text-[#181D1A]">{profile.email}</span>.
+            </p>
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B]"
+              >
+                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setDeleteError(null);
+
+                if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+                  setDeleteError('Type DELETE to confirm permanent account removal.');
+                  return;
+                }
+                if (hasPasswordProvider && !deletePassword) {
+                  setDeleteError('Please enter your current password to verify your identity.');
+                  return;
+                }
+
+                setDeletingAccount(true);
+                try {
+                  await onDeleteAccount(hasPasswordProvider ? deletePassword : undefined);
+                } catch (err) {
+                  setDeleteError(mapAuthErrorMessage(err));
+                  setDeletingAccount(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              {hasPasswordProvider ? (
+                <div>
+                  <label
+                    htmlFor="delete-account-password"
+                    className="block text-xs font-medium text-[#4B5650] mb-1.5"
+                  >
+                    Current password
+                  </label>
+                  <input
+                    id="delete-account-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E3E8E5] bg-white text-[#181D1A] focus:border-[#DC2626]"
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-[#6E7B73] bg-[#F8FAF9] border border-[#E3E8E5] rounded-xl p-3">
+                  A quick Google verification popup will appear to confirm your identity before your
+                  account is deleted.
+                </p>
+              )}
+
+              <div>
+                <label
+                  htmlFor="delete-confirm-input"
+                  className="block text-xs font-medium text-[#4B5650] mb-1.5"
+                >
+                  Type <span className="font-mono font-semibold text-[#181D1A]">DELETE</span> to
+                  confirm
+                </label>
+                <input
+                  id="delete-confirm-input"
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  autoComplete="off"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-[#E3E8E5] bg-white text-[#181D1A] focus:border-[#DC2626]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => setDeleteModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#E3E8E5] bg-white text-sm font-medium text-[#4B5650] hover:bg-[#F2F5F3] cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingAccount ||
+                    deleteConfirmText.trim().toUpperCase() !== 'DELETE' ||
+                    (hasPasswordProvider && !deletePassword)
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#DC2626] text-white text-sm font-medium hover:bg-[#B91C1C] transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                >
+                  {deletingAccount ? 'Deleting account...' : 'Delete Permanently'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
