@@ -1,0 +1,6 @@
+{
+  "name": "ExpiryMate",
+  "description": "Smart expiry date tracker for groceries, pantry essentials, medicines, and household products with real-time reminders, shopping lists, and optional AI assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

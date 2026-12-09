@@ -1,0 +1,213 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
+import { auth, googleProvider } from '../lib/firebase';
+import {
+  ensureUserProfile,
+  updateUserPreferences,
+  updateUserProfileName,
+} from '../services/firestoreService';
+import { UserPreferences, UserProfile } from '../types';
+
+interface AuthContextValue {
+  authReady: boolean;
+  firebaseUser: User | null;
+  profile: UserProfile | null;
+  profileLoading: boolean;
+  profileError: string | null;
+  needsEmailVerification: boolean;
+  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshUserSession: () => Promise<boolean>;
+  logout: () => Promise<void>;
+  saveProfileName: (name: string) => Promise<void>;
+  savePreferences: (prefs: UserPreferences) => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function mapAuthErrorMessage(error: unknown): string {
+  const code = (error as { code?: string })?.code ?? '';
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return 'Email & Password sign-in is not yet enabled in your Firebase Console (Authentication → Sign-in method → Email/Password). You can use Google Sign-In immediately.';
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the sign-in popup. Please allow popups for this site and try again.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please check your credentials and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment before trying again.';
+    case 'auth/network-request-failed':
+      return 'Network error while connecting to Firebase Authentication.';
+    default:
+      return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
+  }
+}
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const loadProfileForUser = useCallback(async (user: User) => {
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      const loaded = await ensureUserProfile(
+        user.uid,
+        user.displayName || user.email?.split('@')[0] || 'User',
+        user.email || '',
+      );
+      setProfile(loaded);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Could not load your profile.');
+    } finally {
+      setProfileLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+
+      if (user && user.emailVerified) {
+        void loadProfileForUser(user);
+      } else {
+        setProfile(null);
+        setProfileLoading(false);
+        setProfileError(null);
+      }
+    });
+    return unsubscribe;
+  }, [loadProfileForUser]);
+
+  const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
+
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+  }, []);
+
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
+    await signInWithEmailAndPassword(auth, email.trim(), password);
+  }, []);
+
+  const registerWithEmail = useCallback(
+    async (name: string, email: string, password: string) => {
+      const cleanName = name.trim();
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (cleanName) {
+        await updateProfile(cred.user, { displayName: cleanName });
+      }
+      await sendEmailVerification(cred.user);
+      setFirebaseUser(cred.user);
+    },
+    [],
+  );
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    await sendPasswordResetEmail(auth, email.trim());
+  }, []);
+
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+  }, []);
+
+  const refreshUserSession = useCallback(async () => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const refreshed = auth.currentUser;
+    setFirebaseUser(refreshed);
+    if (refreshed?.emailVerified) {
+      await loadProfileForUser(refreshed);
+      return true;
+    }
+    return false;
+  }, [loadProfileForUser]);
+
+  const logout = useCallback(async () => {
+    await signOut(auth);
+    setProfile(null);
+  }, []);
+
+  const saveProfileName = useCallback(
+    async (name: string) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser) return;
+      const trimmed = name.trim();
+      await updateUserProfileName(currentUser.uid, trimmed);
+      try {
+        await updateProfile(currentUser, { displayName: trimmed });
+      } catch {
+        // Non-fatal if displayName update fails on Auth token
+      }
+      setProfile((prev) => (prev ? { ...prev, name: trimmed } : prev));
+    },
+    [],
+  );
+
+  const savePreferences = useCallback(
+    async (prefs: UserPreferences) => {
+      if (!firebaseUser) return;
+      await updateUserPreferences(firebaseUser.uid, prefs);
+      setProfile((prev) => (prev ? { ...prev, preferences: prefs } : prev));
+    },
+    [firebaseUser],
+  );
+
+  return (
+    <AuthContext.Provider
+      value={{
+        authReady,
+        firebaseUser,
+        profile,
+        profileLoading,
+        profileError,
+        needsEmailVerification,
+        signInWithGoogle,
+        signInWithEmail,
+        registerWithEmail,
+        sendPasswordReset,
+        resendVerificationEmail,
+        refreshUserSession,
+        logout,
+        saveProfileName,
+        savePreferences,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+};
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}
