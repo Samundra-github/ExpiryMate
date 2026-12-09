@@ -3,11 +3,13 @@ import {
   buildNotificationDocId,
   createNotificationRecord,
 } from '../services/firestoreService';
+import { createGuestNotificationRecord } from '../services/guestStorageService';
 import { InventoryItem, NotificationRecord, UserPreferences } from '../types';
 import { addDaysToDateString, getDaysRemaining } from '../utils/expiry';
 
 interface UseReminderSyncParams {
   uid: string | null;
+  isGuest?: boolean;
   enabled: boolean;
   itemsLoaded: boolean;
   notificationsLoaded: boolean;
@@ -19,11 +21,12 @@ interface UseReminderSyncParams {
 /**
  * Evaluates active inventory items against the user's configured reminder thresholds
  * (7d, 3d, 1d, on expiry date), persists missing in-app reminder records in Firestore
- * using deterministic IDs (preventing duplicates), and optionally triggers real
- * browser notifications when permission is granted.
+ * or guest local storage using deterministic IDs (preventing duplicates), and optionally
+ * triggers real browser notifications when permission is granted.
  */
 export function useReminderSync({
   uid,
+  isGuest = false,
   enabled,
   itemsLoaded,
   notificationsLoaded,
@@ -114,7 +117,7 @@ export function useReminderSync({
       for (const entry of batch) {
         if (cancelled) return;
         try {
-          await createNotificationRecord({
+          const recordPayload = {
             id: entry.id,
             userId: uid,
             itemId: entry.itemId,
@@ -122,7 +125,12 @@ export function useReminderSync({
             offsetDays: entry.offsetDays,
             message: entry.message,
             scheduledDate: entry.scheduledDate,
-          });
+          };
+          if (isGuest) {
+            createGuestNotificationRecord(recordPayload);
+          } else {
+            await createNotificationRecord(recordPayload);
+          }
 
           if (canBrowserNotify && browserDispatched < 3) {
             try {
@@ -141,5 +149,5 @@ export function useReminderSync({
     return () => {
       cancelled = true;
     };
-  }, [uid, enabled, itemsLoaded, notificationsLoaded, items, notifications, preferences]);
+  }, [uid, isGuest, enabled, itemsLoaded, notificationsLoaded, items, notifications, preferences]);
 }

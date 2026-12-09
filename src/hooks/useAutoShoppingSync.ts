@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { addShoppingListItem } from '../services/firestoreService';
+import { addGuestShoppingListItem } from '../services/guestStorageService';
 import { InventoryItem, ShoppingListItem } from '../types';
 import { getDaysRemaining } from '../utils/expiry';
 
@@ -34,6 +35,7 @@ export function markAutoShopKeySynced(uid: string, key: string): void {
 
 interface UseAutoShoppingSyncParams {
   uid: string | null;
+  isGuest?: boolean;
   itemsLoaded: boolean;
   listsLoaded: boolean;
   shoppingItemsLoaded: boolean;
@@ -50,6 +52,7 @@ interface UseAutoShoppingSyncParams {
  */
 export function useAutoShoppingSync({
   uid,
+  isGuest = false,
   itemsLoaded,
   listsLoaded,
   shoppingItemsLoaded,
@@ -114,12 +117,17 @@ export function useAutoShoppingSync({
         for (const { key, item } of batch) {
           if (cancelled) return;
           try {
-            await addShoppingListItem(uid, listId, {
+            const payload = {
               name: item.name,
               category: item.category,
               quantity: item.quantity,
               unit: item.unit,
-            });
+            };
+            if (isGuest) {
+              addGuestShoppingListItem(listId, payload);
+            } else {
+              await addShoppingListItem(uid, listId, payload);
+            }
             syncedKeys.add(key);
             writeSyncedKeys(uid, syncedKeys);
             if (!firstName) firstName = item.name;
@@ -146,6 +154,7 @@ export function useAutoShoppingSync({
     };
   }, [
     uid,
+    isGuest,
     itemsLoaded,
     listsLoaded,
     shoppingItemsLoaded,

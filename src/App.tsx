@@ -43,6 +43,28 @@ import {
   updateInventoryItemExpiryDate,
   updateInventoryItemStatus,
 } from './services/firestoreService';
+import {
+  addGuestShoppingListItem,
+  clearGuestPurchasedShoppingItems,
+  createGuestItem,
+  createGuestShoppingList,
+  deleteGuestItem,
+  deleteGuestNotificationRecord,
+  deleteGuestShoppingListItem,
+  deleteGuestShoppingListWithItems,
+  GUEST_UID,
+  loadGuestSamplePantry,
+  markAllGuestNotificationsRead,
+  markGuestNotificationRead,
+  subscribeGuestItems,
+  subscribeGuestNotifications,
+  subscribeGuestShoppingListItems,
+  subscribeGuestShoppingLists,
+  toggleGuestShoppingListItemPurchased,
+  updateGuestItemDetails,
+  updateGuestItemExpiryDate,
+  updateGuestItemStatus,
+} from './services/guestStorageService';
 import { FIREBASE_CONSOLE_DB_URL, isQuotaExceededError } from './lib/firebase';
 import {
   AppRoute,
@@ -68,6 +90,7 @@ const ExpiryMateWorkspace: React.FC = () => {
   const {
     authReady,
     firebaseUser,
+    isGuest,
     profile,
     profileLoading,
     profileError,
@@ -136,10 +159,13 @@ const ExpiryMateWorkspace: React.FC = () => {
     setDataError('Could not sync some workspace data. Please refresh if this persists.');
   }, []);
 
-  const verifiedUid =
-    authReady && firebaseUser && !needsEmailVerification && profile ? firebaseUser.uid : null;
+  const verifiedUid = isGuest && profile
+    ? GUEST_UID
+    : authReady && firebaseUser && !needsEmailVerification && profile
+      ? firebaseUser.uid
+      : null;
 
-  // Subscribe to all user-owned Firestore collections once auth & profile are ready
+  // Subscribe to Firestore or Guest local storage once session & profile are ready
   useEffect(() => {
     if (!verifiedUid) {
       setItems([]);
@@ -155,6 +181,42 @@ const ExpiryMateWorkspace: React.FC = () => {
       setQuotaError(false);
       pendingDefaultListPromiseRef.current = null;
       return;
+    }
+
+    if (isGuest) {
+      setDataError(null);
+      setQuotaError(false);
+
+      const unsubItems = subscribeGuestItems((loaded) => {
+        setItems(loaded);
+        setItemsLoaded(true);
+      });
+
+      const unsubLists = subscribeGuestShoppingLists((loaded) => {
+        setShoppingLists(loaded);
+        setListsLoaded(true);
+        setActiveListId((current) => {
+          if (current && loaded.some((l) => l.id === current)) return current;
+          return loaded[0]?.id ?? null;
+        });
+      });
+
+      const unsubListItems = subscribeGuestShoppingListItems((loaded) => {
+        setShoppingItems(loaded);
+        setShoppingItemsLoaded(true);
+      });
+
+      const unsubNotifs = subscribeGuestNotifications((loaded) => {
+        setNotifications(loaded);
+        setNotificationsLoaded(true);
+      });
+
+      return () => {
+        unsubItems();
+        unsubLists();
+        unsubListItems();
+        unsubNotifs();
+      };
     }
 
     const unsubItems = subscribeUserItems(
@@ -203,7 +265,7 @@ const ExpiryMateWorkspace: React.FC = () => {
       unsubListItems();
       unsubNotifs();
     };
-  }, [verifiedUid, handleSyncError]);
+  }, [verifiedUid, isGuest, handleSyncError]);
 
   // Ensure a default shopping list exists when visiting Shopping List with 0 lists
   useEffect(() => {
@@ -215,15 +277,19 @@ const ExpiryMateWorkspace: React.FC = () => {
       defaultListCreatedRef.current !== verifiedUid
     ) {
       defaultListCreatedRef.current = verifiedUid;
-      void createShoppingList(verifiedUid, 'Main Groceries').then((id) => {
+      const createPromise = isGuest
+        ? Promise.resolve(createGuestShoppingList('Main Groceries'))
+        : createShoppingList(verifiedUid, 'Main Groceries');
+      void createPromise.then((id) => {
         setActiveListId(id);
       });
     }
-  }, [route, verifiedUid, listsLoaded, shoppingLists.length]);
+  }, [route, verifiedUid, isGuest, listsLoaded, shoppingLists.length]);
 
   // Deduplicated reminder sync
   useReminderSync({
     uid: verifiedUid,
+    isGuest,
     enabled: Boolean(verifiedUid),
     itemsLoaded,
     notificationsLoaded,
@@ -276,7 +342,11 @@ const ExpiryMateWorkspace: React.FC = () => {
       return pendingDefaultListPromiseRef.current;
     }
     defaultListCreatedRef.current = verifiedUid;
-    const creationPromise = createShoppingList(verifiedUid, 'Main Groceries')
+    const creationPromise = (
+      isGuest
+        ? Promise.resolve(createGuestShoppingList('Main Groceries'))
+        : createShoppingList(verifiedUid, 'Main Groceries')
+    )
       .then((newId) => {
         setActiveListId(newId);
         return newId;
@@ -286,7 +356,7 @@ const ExpiryMateWorkspace: React.FC = () => {
       });
     pendingDefaultListPromiseRef.current = creationPromise;
     return creationPromise;
-  }, [verifiedUid, activeListId, shoppingLists]);
+  }, [verifiedUid, isGuest, activeListId, shoppingLists]);
 
   // Automatically add expired or already-consumed items to the shopping list (once per item)
   const handleAutoRestockToast = useCallback(
@@ -302,6 +372,7 @@ const ExpiryMateWorkspace: React.FC = () => {
 
   useAutoShoppingSync({
     uid: verifiedUid,
+    isGuest,
     itemsLoaded,
     listsLoaded,
     shoppingItemsLoaded,
@@ -328,14 +399,22 @@ const ExpiryMateWorkspace: React.FC = () => {
     async (input: ItemFormInput, editingId?: string) => {
       if (!verifiedUid) return;
       if (editingId) {
-        await updateInventoryItemDetails(editingId, input);
+        if (isGuest) {
+          updateGuestItemDetails(editingId, input);
+        } else {
+          await updateInventoryItemDetails(editingId, input);
+        }
         showToast('success', `Updated "${input.name}".`);
       } else {
-        await createInventoryItem(verifiedUid, input);
+        if (isGuest) {
+          createGuestItem(input);
+        } else {
+          await createInventoryItem(verifiedUid, input);
+        }
         showToast('success', `Added "${input.name}" to your inventory.`);
       }
     },
-    [verifiedUid, showToast],
+    [verifiedUid, isGuest, showToast],
   );
 
   const handleMarkConsumed = useCallback(
@@ -343,7 +422,11 @@ const ExpiryMateWorkspace: React.FC = () => {
       if (!verifiedUid) return;
       // Record sync key before status update so the background auto-sync hook doesn't double-add
       markAutoShopKeySynced(verifiedUid, `con_${item.id}`);
-      await updateInventoryItemStatus(item.id, 'consumed');
+      if (isGuest) {
+        updateGuestItemStatus(item.id, 'consumed');
+      } else {
+        await updateInventoryItemStatus(item.id, 'consumed');
+      }
 
       const alreadyOnList = shoppingItems.some(
         (s) => !s.isPurchased && s.name.trim().toLowerCase() === item.name.trim().toLowerCase(),
@@ -356,31 +439,48 @@ const ExpiryMateWorkspace: React.FC = () => {
 
       try {
         const listId = await ensureTargetShoppingListId();
-        await addShoppingListItem(verifiedUid, listId, {
-          name: item.name,
-          category: item.category,
-          quantity: item.quantity,
-          unit: item.unit,
-        });
+        if (isGuest) {
+          addGuestShoppingListItem(listId, {
+            name: item.name,
+            category: item.category,
+            quantity: item.quantity,
+            unit: item.unit,
+          });
+        } else {
+          await addShoppingListItem(verifiedUid, listId, {
+            name: item.name,
+            category: item.category,
+            quantity: item.quantity,
+            unit: item.unit,
+          });
+        }
         showToast('success', `Marked "${item.name}" as consumed and added it to your shopping list.`);
       } catch {
         showToast('success', `Marked "${item.name}" as consumed.`);
       }
     },
-    [verifiedUid, shoppingItems, ensureTargetShoppingListId, showToast],
+    [verifiedUid, isGuest, shoppingItems, ensureTargetShoppingListId, showToast],
   );
 
   const handleMarkDiscarded = useCallback(
     async (item: InventoryItem) => {
-      await updateInventoryItemStatus(item.id, 'discarded');
+      if (isGuest) {
+        updateGuestItemStatus(item.id, 'discarded');
+      } else {
+        await updateInventoryItemStatus(item.id, 'discarded');
+      }
       showToast('info', `Marked "${item.name}" as discarded.`);
     },
-    [showToast],
+    [isGuest, showToast],
   );
 
   const handleUpdateExpiry = useCallback(
     async (item: InventoryItem, newDate: string) => {
-      await updateInventoryItemExpiryDate(item.id, newDate, item.status);
+      if (isGuest) {
+        updateGuestItemExpiryDate(item.id, newDate, item.status);
+      } else {
+        await updateInventoryItemExpiryDate(item.id, newDate, item.status);
+      }
       showToast(
         'success',
         item.status === 'discarded'
@@ -388,29 +488,42 @@ const ExpiryMateWorkspace: React.FC = () => {
           : `Updated expiry date for "${item.name}".`,
       );
     },
-    [showToast],
+    [isGuest, showToast],
   );
 
   const handleAddInventoryItemToShoppingList = useCallback(
     async (item: InventoryItem) => {
       if (!verifiedUid) return;
       const listId = await ensureTargetShoppingListId();
-      await addShoppingListItem(verifiedUid, listId, {
-        name: item.name,
-        category: item.category,
-        quantity: item.quantity,
-        unit: item.unit,
-      });
+      if (isGuest) {
+        addGuestShoppingListItem(listId, {
+          name: item.name,
+          category: item.category,
+          quantity: item.quantity,
+          unit: item.unit,
+        });
+      } else {
+        await addShoppingListItem(verifiedUid, listId, {
+          name: item.name,
+          category: item.category,
+          quantity: item.quantity,
+          unit: item.unit,
+        });
+      }
       showToast('success', `Added "${item.name}" to your shopping list.`);
     },
-    [verifiedUid, ensureTargetShoppingListId, showToast],
+    [verifiedUid, isGuest, ensureTargetShoppingListId, showToast],
   );
 
   const handleLoadSamplePantry = useCallback(async () => {
     if (!verifiedUid || !profile) return;
     setLoadingSample(true);
     try {
-      await loadSamplePantry(verifiedUid, profile.preferences);
+      if (isGuest) {
+        loadGuestSamplePantry();
+      } else {
+        await loadSamplePantry(verifiedUid, profile.preferences);
+      }
       await savePreferences({ ...profile.preferences, hasLoadedSample: true });
       showToast('success', 'Loaded 8 sample pantry items.');
     } catch (err) {
@@ -421,7 +534,7 @@ const ExpiryMateWorkspace: React.FC = () => {
     } finally {
       setLoadingSample(false);
     }
-  }, [verifiedUid, profile, savePreferences, showToast]);
+  }, [verifiedUid, isGuest, profile, savePreferences, showToast]);
 
   // Confirmation Executor
   const handleConfirmAction = async () => {
@@ -429,17 +542,29 @@ const ExpiryMateWorkspace: React.FC = () => {
     setConfirmBusy(true);
     try {
       if (pendingConfirm.type === 'delete-item') {
-        await deleteInventoryItem(pendingConfirm.item.id);
+        if (isGuest) {
+          deleteGuestItem(pendingConfirm.item.id);
+        } else {
+          await deleteInventoryItem(pendingConfirm.item.id);
+        }
         if (selectedItemId === pendingConfirm.item.id) {
           setSelectedItemId(null);
         }
         showToast('info', `Deleted "${pendingConfirm.item.name}".`);
       } else if (pendingConfirm.type === 'delete-list') {
-        const itemsInList = shoppingItems.filter((i) => i.listId === pendingConfirm.list.id);
-        await deleteShoppingListWithItems(pendingConfirm.list.id, itemsInList);
+        if (isGuest) {
+          deleteGuestShoppingListWithItems(pendingConfirm.list.id);
+        } else {
+          const itemsInList = shoppingItems.filter((i) => i.listId === pendingConfirm.list.id);
+          await deleteShoppingListWithItems(pendingConfirm.list.id, itemsInList);
+        }
         showToast('info', `Deleted list "${pendingConfirm.list.name}".`);
       } else if (pendingConfirm.type === 'clear-completed') {
-        await clearPurchasedShoppingItems(pendingConfirm.items);
+        if (isGuest) {
+          clearGuestPurchasedShoppingItems(new Set(pendingConfirm.items.map((i) => i.id)));
+        } else {
+          await clearPurchasedShoppingItems(pendingConfirm.items);
+        }
         showToast(
           'success',
           `Cleared ${pendingConfirm.items.length} purchased item${
@@ -456,7 +581,7 @@ const ExpiryMateWorkspace: React.FC = () => {
   };
 
   // Auth loading gate
-  if (!authReady || (firebaseUser && !needsEmailVerification && profileLoading && !profile)) {
+  if (!authReady || (!isGuest && firebaseUser && !needsEmailVerification && profileLoading && !profile)) {
     return (
       <div className="min-h-screen bg-[#F8FAF9] flex flex-col items-center justify-center p-6 gap-4">
         <Logo size="lg" />
@@ -466,7 +591,7 @@ const ExpiryMateWorkspace: React.FC = () => {
   }
 
   // Unauthenticated or awaiting email verification
-  if (!firebaseUser || needsEmailVerification) {
+  if (!isGuest && (!firebaseUser || needsEmailVerification)) {
     return <AuthPage />;
   }
 
@@ -636,7 +761,9 @@ const ExpiryMateWorkspace: React.FC = () => {
             onSelectList={setActiveListId}
             onCreateList={async (name) => {
               if (!verifiedUid) return;
-              const id = await createShoppingList(verifiedUid, name);
+              const id = isGuest
+                ? createGuestShoppingList(name)
+                : await createShoppingList(verifiedUid, name);
               setActiveListId(id);
               showToast('success', `Created list "${name}".`);
             }}
@@ -646,14 +773,26 @@ const ExpiryMateWorkspace: React.FC = () => {
               payload: { name: string; category: ItemCategory; quantity: number; unit: ItemUnit },
             ) => {
               if (!verifiedUid) return;
-              await addShoppingListItem(verifiedUid, listId, payload);
+              if (isGuest) {
+                addGuestShoppingListItem(listId, payload);
+              } else {
+                await addShoppingListItem(verifiedUid, listId, payload);
+              }
               showToast('success', `Added "${payload.name}" to shopping list.`);
             }}
             onTogglePurchased={async (item) => {
-              await toggleShoppingListItemPurchased(item.id, !item.isPurchased);
+              if (isGuest) {
+                toggleGuestShoppingListItemPurchased(item.id, !item.isPurchased);
+              } else {
+                await toggleShoppingListItemPurchased(item.id, !item.isPurchased);
+              }
             }}
             onRemoveItem={async (itemId) => {
-              await deleteShoppingListItem(itemId);
+              if (isGuest) {
+                deleteGuestShoppingListItem(itemId);
+              } else {
+                await deleteShoppingListItem(itemId);
+              }
             }}
             onRequestClearCompleted={(completed) =>
               setPendingConfirm({ type: 'clear-completed', items: completed })
@@ -664,6 +803,7 @@ const ExpiryMateWorkspace: React.FC = () => {
         {route === 'settings' && (
           <SettingsPage
             profile={profile}
+            isGuest={isGuest}
             hasPasswordProvider={hasPasswordProvider}
             onSaveProfileName={saveProfileName}
             onSavePreferences={savePreferences}
@@ -705,15 +845,27 @@ const ExpiryMateWorkspace: React.FC = () => {
         notifications={notifications}
         onClose={() => setNotificationsOpen(false)}
         onMarkRead={async (id) => {
-          await markNotificationRead(id);
+          if (isGuest) {
+            markGuestNotificationRead(id);
+          } else {
+            await markNotificationRead(id);
+          }
         }}
         onMarkAllRead={async () => {
-          const unread = notifications.filter((n) => !n.isRead);
-          await markAllNotificationsRead(unread);
+          if (isGuest) {
+            markAllGuestNotificationsRead();
+          } else {
+            const unread = notifications.filter((n) => !n.isRead);
+            await markAllNotificationsRead(unread);
+          }
           showToast('success', 'Marked all reminders as read.');
         }}
         onDelete={async (id) => {
-          await deleteNotificationRecord(id);
+          if (isGuest) {
+            deleteGuestNotificationRecord(id);
+          } else {
+            await deleteNotificationRecord(id);
+          }
         }}
         onNavigate={(nextRoute) => setRoute(nextRoute)}
       />

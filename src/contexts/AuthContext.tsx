@@ -21,11 +21,21 @@ import {
   updateUserPreferences,
   updateUserProfileName,
 } from '../services/firestoreService';
+import {
+  clearAllGuestData,
+  endGuestSession,
+  isGuestSessionActive,
+  loadGuestProfile,
+  startGuestSession,
+  updateGuestPreferences,
+  updateGuestProfileName,
+} from '../services/guestStorageService';
 import { UserPreferences, UserProfile } from '../types';
 
 interface AuthContextValue {
   authReady: boolean;
   firebaseUser: User | null;
+  isGuest: boolean;
   profile: UserProfile | null;
   profileLoading: boolean;
   profileError: string | null;
@@ -37,6 +47,7 @@ interface AuthContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshUserSession: () => Promise<boolean>;
+  continueAsGuest: (name: string) => void;
   logout: () => Promise<void>;
   deleteAccount: (password?: string) => Promise<void>;
   saveProfileName: (name: string) => Promise<void>;
@@ -78,6 +89,7 @@ export function mapAuthErrorMessage(error: unknown): string {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -105,8 +117,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthReady(true);
 
       if (user && user.emailVerified) {
+        setIsGuest(false);
+        endGuestSession();
         void loadProfileForUser(user);
+      } else if (!user && isGuestSessionActive()) {
+        const guestProfile = loadGuestProfile();
+        if (guestProfile) {
+          setIsGuest(true);
+          setProfile(guestProfile);
+        } else {
+          setIsGuest(false);
+          setProfile(null);
+        }
+        setProfileLoading(false);
+        setProfileError(null);
       } else {
+        setIsGuest(false);
         setProfile(null);
         setProfileLoading(false);
         setProfileError(null);
@@ -163,43 +189,71 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   }, [loadProfileForUser]);
 
+  const continueAsGuest = useCallback((name: string) => {
+    const guestProfile = startGuestSession(name);
+    setIsGuest(true);
+    setProfile(guestProfile);
+    setProfileError(null);
+  }, []);
+
   const logout = useCallback(async () => {
+    if (isGuest) {
+      endGuestSession();
+      setIsGuest(false);
+      setProfile(null);
+      return;
+    }
     await signOut(auth);
     setProfile(null);
-  }, []);
+  }, [isGuest]);
 
-  const deleteAccount = useCallback(async (password?: string) => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      throw new Error('No active user session found.');
-    }
-
-    const providers = currentUser.providerData.map((p) => p.providerId);
-    const usesPassword = providers.includes('password');
-    const usesGoogle = providers.includes('google.com');
-
-    // Step 1: Re-authenticate FIRST so deleteUser cannot fail with auth/requires-recent-login after data cleanup
-    if (usesPassword) {
-      if (!password || !currentUser.email) {
-        throw new Error('Please enter your current password to confirm account deletion.');
+  const deleteAccount = useCallback(
+    async (password?: string) => {
+      if (isGuest) {
+        clearAllGuestData();
+        setIsGuest(false);
+        setProfile(null);
+        return;
       }
-      const credential = EmailAuthProvider.credential(currentUser.email, password);
-      await reauthenticateWithCredential(currentUser, credential);
-    } else if (usesGoogle) {
-      await reauthenticateWithPopup(currentUser, googleProvider);
-    }
 
-    // Step 2: Purge all user-owned Firestore documents and profile
-    await deleteAllUserData(currentUser.uid);
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('No active user session found.');
+      }
 
-    // Step 3: Delete Firebase Authentication account
-    await deleteUser(currentUser);
-    setProfile(null);
-    setFirebaseUser(null);
-  }, []);
+      const providers = currentUser.providerData.map((p) => p.providerId);
+      const usesPassword = providers.includes('password');
+      const usesGoogle = providers.includes('google.com');
+
+      // Step 1: Re-authenticate FIRST so deleteUser cannot fail with auth/requires-recent-login after data cleanup
+      if (usesPassword) {
+        if (!password || !currentUser.email) {
+          throw new Error('Please enter your current password to confirm account deletion.');
+        }
+        const credential = EmailAuthProvider.credential(currentUser.email, password);
+        await reauthenticateWithCredential(currentUser, credential);
+      } else if (usesGoogle) {
+        await reauthenticateWithPopup(currentUser, googleProvider);
+      }
+
+      // Step 2: Purge all user-owned Firestore documents and profile
+      await deleteAllUserData(currentUser.uid);
+
+      // Step 3: Delete Firebase Authentication account
+      await deleteUser(currentUser);
+      setProfile(null);
+      setFirebaseUser(null);
+    },
+    [isGuest],
+  );
 
   const saveProfileName = useCallback(
     async (name: string) => {
+      if (isGuest) {
+        const updated = updateGuestProfileName(name);
+        setProfile(updated);
+        return;
+      }
       const currentUser = auth.currentUser;
       if (!currentUser) return;
       const trimmed = name.trim();
@@ -211,16 +265,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setProfile((prev) => (prev ? { ...prev, name: trimmed } : prev));
     },
-    [],
+    [isGuest],
   );
 
   const savePreferences = useCallback(
     async (prefs: UserPreferences) => {
+      if (isGuest) {
+        const updated = updateGuestPreferences(prefs);
+        setProfile(updated);
+        return;
+      }
       if (!firebaseUser) return;
       await updateUserPreferences(firebaseUser.uid, prefs);
       setProfile((prev) => (prev ? { ...prev, preferences: prefs } : prev));
     },
-    [firebaseUser],
+    [isGuest, firebaseUser],
   );
 
   return (
@@ -228,6 +287,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         authReady,
         firebaseUser,
+        isGuest,
         profile,
         profileLoading,
         profileError,
@@ -239,6 +299,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendPasswordReset,
         resendVerificationEmail,
         refreshUserSession,
+        continueAsGuest,
         logout,
         deleteAccount,
         saveProfileName,

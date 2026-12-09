@@ -20,6 +20,7 @@ import { AppRoute, UserPreferences, UserProfile, VALIDATION_LIMITS } from '../ty
 
 interface SettingsPageProps {
   profile: UserProfile | null;
+  isGuest: boolean;
   hasPasswordProvider: boolean;
   onSaveProfileName: (name: string) => Promise<void>;
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
@@ -31,6 +32,7 @@ interface SettingsPageProps {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   profile,
+  isGuest,
   hasPasswordProvider,
   onSaveProfileName,
   onSavePreferences,
@@ -227,9 +229,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* Account Profile */}
       <section className="bg-white border border-[#E3E8E5] rounded-2xl p-6 space-y-5">
         <div>
-          <h3 className="text-base font-semibold text-[#181D1A]">Account Profile</h3>
+          <h3 className="text-base font-semibold text-[#181D1A]">
+            {isGuest ? 'Guest Profile' : 'Account Profile'}
+          </h3>
           <p className="text-xs text-[#6E7B73] mt-0.5">
-            Your inventory and shopping lists are private to this account.
+            {isGuest
+              ? 'Guest mode — your items, reminders, and shopping lists are saved on this device.'
+              : 'Your inventory and shopping lists are private to this account.'}
           </p>
         </div>
 
@@ -251,17 +257,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div>
               <label htmlFor="profile-email" className="block text-xs font-medium text-[#4B5650] mb-1.5">
-                Email address
+                {isGuest ? 'Session' : 'Email address'}
               </label>
               <input
                 id="profile-email"
-                type="email"
-                value={profile.email}
+                type="text"
+                value={isGuest ? 'Guest (saved on this device)' : profile.email}
                 disabled
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E3E8E5] bg-[#F8FAF9] text-[#6E7B73]"
               />
             </div>
           </div>
+
+          {isGuest && (
+            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#F8FAF9] border border-[#E3E8E5] text-xs text-[#4B5650] leading-relaxed">
+              <Info className="w-4 h-4 text-[#2E7D5B] shrink-0 mt-0.5" />
+              <span>
+                Exit Guest Mode anytime to sign in with Google or email for private cloud sync across
+                devices. Your guest data remains stored on this browser unless cleared below.
+              </span>
+            </div>
+          )}
 
           <div className="flex items-center justify-between pt-2">
             <button
@@ -279,7 +295,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              Sign out
+              {isGuest ? 'Exit Guest Mode' : 'Sign out'}
             </button>
           </div>
         </form>
@@ -442,14 +458,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* Danger Zone — Permanent Account Deletion */}
+      {/* Danger Zone — Permanent Account Deletion / Clear Guest Data */}
       <section className="bg-white border border-[#FECACA] rounded-2xl p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold text-[#991B1B]">Delete Account</h3>
+            <h3 className="text-base font-semibold text-[#991B1B]">
+              {isGuest ? 'Clear Guest Data' : 'Delete Account'}
+            </h3>
             <p className="text-xs text-[#4B5650] mt-1 leading-relaxed max-w-lg">
-              Permanently delete your ExpiryMate account along with all tracked items, shopping
-              lists, reminders, and saved preferences. This action cannot be undone.
+              {isGuest
+                ? 'Permanently erase your guest profile along with all tracked items, shopping lists, reminders, and preferences saved on this device. This action cannot be undone.'
+                : 'Permanently delete your ExpiryMate account along with all tracked items, shopping lists, reminders, and saved preferences. This action cannot be undone.'}
             </p>
           </div>
           <button
@@ -463,12 +482,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm font-medium text-[#DC2626] hover:bg-[#FEE2E2] transition-colors shrink-0 cursor-pointer whitespace-nowrap"
           >
             <Trash2 className="w-4 h-4" />
-            Delete Account
+            {isGuest ? 'Clear Guest Data' : 'Delete Account'}
           </button>
         </div>
       </section>
 
-      {/* Delete Account Confirmation Modal */}
+      {/* Delete Account / Clear Guest Data Confirmation Modal */}
       {deleteModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#181D1A]/45 backdrop-blur-[2px]"
@@ -487,14 +506,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <AlertTriangle className="w-4 h-4" />
                 </div>
                 <h2 id="delete-account-title" className="text-base font-semibold text-[#181D1A]">
-                  Permanently delete account?
+                  {isGuest ? 'Clear all guest data?' : 'Permanently delete account?'}
                 </h2>
               </div>
               <button
                 type="button"
                 disabled={deletingAccount}
                 onClick={() => setDeleteModalOpen(false)}
-                aria-label="Close delete account dialog"
+                aria-label="Close delete confirmation dialog"
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-[#6E7B73] hover:text-[#181D1A] hover:bg-[#F2F5F3] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -502,9 +521,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             <p className="text-sm text-[#4B5650] leading-relaxed mb-4">
-              This will permanently erase all of your pantry items, shopping lists, reminders, and
-              account credentials for{' '}
-              <span className="font-medium text-[#181D1A]">{profile.email}</span>.
+              {isGuest ? (
+                <>
+                  This will permanently erase all of your pantry items, shopping lists, reminders,
+                  and guest profile for <span className="font-medium text-[#181D1A]">{profile.name}</span>{' '}
+                  stored on this device.
+                </>
+              ) : (
+                <>
+                  This will permanently erase all of your pantry items, shopping lists, reminders,
+                  and account credentials for{' '}
+                  <span className="font-medium text-[#181D1A]">{profile.email}</span>.
+                </>
+              )}
             </p>
 
             {deleteError && (
@@ -523,17 +552,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 setDeleteError(null);
 
                 if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
-                  setDeleteError('Type DELETE to confirm permanent account removal.');
+                  setDeleteError('Type DELETE to confirm.');
                   return;
                 }
-                if (hasPasswordProvider && !deletePassword) {
+                if (!isGuest && hasPasswordProvider && !deletePassword) {
                   setDeleteError('Please enter your current password to verify your identity.');
                   return;
                 }
 
                 setDeletingAccount(true);
                 try {
-                  await onDeleteAccount(hasPasswordProvider ? deletePassword : undefined);
+                  await onDeleteAccount(!isGuest && hasPasswordProvider ? deletePassword : undefined);
                 } catch (err) {
                   setDeleteError(mapAuthErrorMessage(err));
                   setDeletingAccount(false);
@@ -541,30 +570,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               }}
               className="space-y-4"
             >
-              {hasPasswordProvider ? (
-                <div>
-                  <label
-                    htmlFor="delete-account-password"
-                    className="block text-xs font-medium text-[#4B5650] mb-1.5"
-                  >
-                    Current password
-                  </label>
-                  <input
-                    id="delete-account-password"
-                    type="password"
-                    autoComplete="current-password"
-                    value={deletePassword}
-                    onChange={(e) => setDeletePassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E3E8E5] bg-white text-[#181D1A] focus:border-[#DC2626]"
-                  />
-                </div>
-              ) : (
-                <p className="text-xs text-[#6E7B73] bg-[#F8FAF9] border border-[#E3E8E5] rounded-xl p-3">
-                  A quick Google verification popup will appear to confirm your identity before your
-                  account is deleted.
-                </p>
-              )}
+              {!isGuest &&
+                (hasPasswordProvider ? (
+                  <div>
+                    <label
+                      htmlFor="delete-account-password"
+                      className="block text-xs font-medium text-[#4B5650] mb-1.5"
+                    >
+                      Current password
+                    </label>
+                    <input
+                      id="delete-account-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E3E8E5] bg-white text-[#181D1A] focus:border-[#DC2626]"
+                    />
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#6E7B73] bg-[#F8FAF9] border border-[#E3E8E5] rounded-xl p-3">
+                    A quick Google verification popup will appear to confirm your identity before your
+                    account is deleted.
+                  </p>
+                ))}
 
               <div>
                 <label
@@ -599,11 +629,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   disabled={
                     deletingAccount ||
                     deleteConfirmText.trim().toUpperCase() !== 'DELETE' ||
-                    (hasPasswordProvider && !deletePassword)
+                    (!isGuest && hasPasswordProvider && !deletePassword)
                   }
                   className="px-4 py-2 rounded-xl bg-[#DC2626] text-white text-sm font-medium hover:bg-[#B91C1C] transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
                 >
-                  {deletingAccount ? 'Deleting account...' : 'Delete Permanently'}
+                  {deletingAccount
+                    ? isGuest
+                      ? 'Clearing data...'
+                      : 'Deleting account...'
+                    : isGuest
+                      ? 'Clear Permanently'
+                      : 'Delete Permanently'}
                 </button>
               </div>
             </form>
